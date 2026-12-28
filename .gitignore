@@ -1,0 +1,9 @@
+[Bb]in/
+[Oo]bj/
+[Dd]ist/
+*.user
+*.suo
+.vs/
+payload/*.dll
+decrypted-global-metadata.dat
+*.protected.bak

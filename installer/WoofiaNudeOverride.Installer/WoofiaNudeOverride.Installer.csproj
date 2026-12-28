@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>WoofiaNudeOverride.Installer</AssemblyName>
+    <RootNamespace>WoofiaNudeOverride.Installer</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="payload\WoofiaNudeOverride.dll"
+      Condition="Exists('payload\WoofiaNudeOverride.dll')" />
+    <EmbeddedResource Include="payload\Il2CppInterop.Runtime.dll"
+      Condition="Exists('payload\Il2CppInterop.Runtime.dll')" />
+  </ItemGroup>
+</Project>
