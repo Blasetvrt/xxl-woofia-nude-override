@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.21.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.23.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -17,7 +17,7 @@ namespace WoofiaNudeOverride
     public class Core : MelonMod
     {
         private static readonly Regex AssetName = new Regex(
-            @"^(\d+)_(\d+)(?:_R(15|18))?_SkeletonData$",
+            @"^(\d+)_(\d+)(?:_(?:R(15|18)|dmm))?_SkeletonData$",
             RegexOptions.IgnoreCase);
 
         private MelonPreferences_Entry<bool> _enabled;
@@ -36,6 +36,8 @@ namespace WoofiaNudeOverride
         private readonly HashSet<string> _unavailable = new HashSet<string>();
         private readonly Dictionary<int, HiddenGraphic> _hidden =
             new Dictionary<int, HiddenGraphic>();
+        private readonly Dictionary<int, TrackedSpine> _tracked =
+            new Dictionary<int, TrackedSpine>();
         private float _nextScan;
         private bool _scanErrorLogged;
 
@@ -44,6 +46,15 @@ namespace WoofiaNudeOverride
             public SkeletonGraphic Graphic;
             public float Alpha;
             public float Since;
+        }
+
+        private class TrackedSpine
+        {
+            public Behaviour Component;
+            public AnimationState State;
+            public Skeleton Skeleton;
+            public float LastTrackTime;
+            public float FrozenSince;
         }
 
         private class PendingLoad
@@ -84,6 +95,7 @@ namespace WoofiaNudeOverride
             try
             {
                 ProcessPendingLoads();
+                DriveTrackedSpines();
             }
             catch (Exception ex)
             {
@@ -118,13 +130,16 @@ namespace WoofiaNudeOverride
 
         private void HandleGraphic(SkeletonGraphic graphic)
         {
-            if (graphic == null || graphic.skeletonDataAsset == null)
+            if (graphic == null || !graphic.isActiveAndEnabled ||
+                graphic.skeletonDataAsset == null)
                 return;
 
-            if (!TryParseClothed(graphic.skeletonDataAsset.name, out string id))
+            string assetName = graphic.skeletonDataAsset.name ?? "";
+            if (!TryParseClothed(assetName, out string id))
             {
-                EnforceSkin(graphic.Skeleton, null);
-                EnsureAnimating(graphic.AnimationState, graphic.Skeleton, graphic);
+                if (EnforceSkin(graphic.Skeleton, null))
+                    ApplyPose(graphic.AnimationState, graphic.Skeleton);
+                TrackSpine(graphic, graphic.AnimationState, graphic.Skeleton);
                 return;
             }
 
@@ -159,20 +174,25 @@ namespace WoofiaNudeOverride
             if (graphic.AnimationState?.GetCurrent(0) == null)
                 RestoreAnimation(graphic.AnimationState, graphic.Skeleton,
                     animName, animTime, animLoop);
-            ForceEntry(graphic.AnimationState, animTime);
+            ForceEntry(graphic.AnimationState, animTime, animLoop);
+            ApplyPose(graphic.AnimationState, graphic.Skeleton);
+            TrackSpine(graphic, graphic.AnimationState, graphic.Skeleton);
 
             UnhideGraphic(graphic);
         }
 
         private void HandleAnimation(SkeletonAnimation animation)
         {
-            if (animation == null || animation.skeletonDataAsset == null)
+            if (animation == null || !animation.isActiveAndEnabled ||
+                animation.skeletonDataAsset == null)
                 return;
 
-            if (!TryParseClothed(animation.skeletonDataAsset.name, out string id))
+            string assetName = animation.skeletonDataAsset.name ?? "";
+            if (!TryParseClothed(assetName, out string id))
             {
-                EnforceSkin(animation.Skeleton, null);
-                EnsureAnimating(animation.AnimationState, animation.Skeleton, animation);
+                if (EnforceSkin(animation.Skeleton, null))
+                    ApplyPose(animation.AnimationState, animation.Skeleton);
+                TrackSpine(animation, animation.AnimationState, animation.Skeleton);
                 return;
             }
 
@@ -193,7 +213,7 @@ namespace WoofiaNudeOverride
             animation.initialSkinName = face ?? "";
             if (!string.IsNullOrEmpty(animName))
                 animation.AnimationName = animName;
-            animation.loop = true;
+            animation.loop = animLoop;
             animation.Initialize(true);
             if (animation.timeScale <= 0f)
                 animation.timeScale = 1f;
@@ -202,8 +222,9 @@ namespace WoofiaNudeOverride
             if (animation.AnimationState?.GetCurrent(0) == null)
                 RestoreAnimation(animation.AnimationState, animation.Skeleton,
                     animName, animTime, animLoop);
-            ForceEntry(animation.AnimationState, animTime);
-
+            ForceEntry(animation.AnimationState, animTime, animLoop);
+            ApplyPose(animation.AnimationState, animation.Skeleton);
+            TrackSpine(animation, animation.AnimationState, animation.Skeleton);
         }
 
         private bool TryParseClothed(string assetName, out string characterId)
@@ -270,12 +291,12 @@ namespace WoofiaNudeOverride
             }
         }
 
-        private static void ForceEntry(AnimationState state, float time)
+        private static void ForceEntry(AnimationState state, float time, bool loop)
         {
             var entry = state?.GetCurrent(0);
             if (entry == null)
                 return;
-            entry.Loop = true;
+            entry.Loop = loop;
             entry.MixDuration = 0f;
             entry.Alpha = 1f;
             if (entry.TimeScale <= 0f)
@@ -284,46 +305,207 @@ namespace WoofiaNudeOverride
             entry.TrackTime = duration > 0f ? time % duration : time;
         }
 
-        private static void EnsureAnimating(AnimationState state, Skeleton skeleton,
-            object component)
+        private static void ApplyPose(AnimationState state, Skeleton skeleton)
         {
-            if (state == null || skeleton?.Data == null)
+            if (state == null || skeleton == null)
                 return;
-            if (state.TimeScale <= 0f)
-                state.TimeScale = 1f;
-            if (component is SkeletonGraphic graphicComponent)
+            try
             {
-                graphicComponent.freeze = false;
-                graphicComponent.UpdateMode = UpdateMode.FullUpdate;
+                state.Apply(skeleton);
+                skeleton.UpdateWorldTransform();
             }
-            else if (component is SkeletonAnimation animationComponent)
+            catch
             {
-                animationComponent.UpdateMode = UpdateMode.FullUpdate;
             }
-            if (skeleton.Data.FindSkin("ErectOn") == null &&
-                skeleton.Data.FindSkin("ErectOff") == null)
+        }
+
+        private void TrackSpine(Behaviour component, AnimationState state,
+            Skeleton skeleton)
+        {
+            if (component == null || state == null || skeleton?.Data == null)
                 return;
-            var entry = state.GetCurrent(0);
-            if (entry != null && !(entry.IsComplete && entry.Next == null))
+            if (FindErectSkin(skeleton, true) == null &&
+                FindErectSkin(skeleton, false) == null)
                 return;
-            string name = null;
-            foreach (var anim in skeleton.Data.Animations)
+
+            int id = component.GetInstanceID();
+            float trackTime = state.GetCurrent(0)?.TrackTime ?? 0f;
+            if (_tracked.TryGetValue(id, out var existing))
             {
-                if (anim.Name != null &&
-                    anim.Name.IndexOf("idle",
-                        StringComparison.OrdinalIgnoreCase) >= 0)
+                existing.Component = component;
+                existing.State = state;
+                existing.Skeleton = skeleton;
+                return;
+            }
+            _tracked[id] = new TrackedSpine
+            {
+                Component = component,
+                State = state,
+                Skeleton = skeleton,
+                LastTrackTime = trackTime,
+                FrozenSince = Time.realtimeSinceStartup
+            };
+        }
+
+        private void DriveTrackedSpines()
+        {
+            if (_tracked.Count == 0)
+                return;
+
+            float now = Time.realtimeSinceStartup;
+            var toRemove = new List<int>();
+            foreach (var pair in _tracked)
+            {
+                var t = pair.Value;
+                if (t.Component == null || !t.Component.isActiveAndEnabled ||
+                    t.State == null || t.Skeleton?.Data == null)
                 {
-                    name = anim.Name;
-                    break;
+                    toRemove.Add(pair.Key);
+                    continue;
+                }
+
+                if (t.Component is SkeletonGraphic sg)
+                {
+                    if (sg.freeze)
+                        sg.freeze = false;
+                    if (sg.UpdateMode != UpdateMode.FullUpdate)
+                        sg.UpdateMode = UpdateMode.FullUpdate;
+                }
+                else if (t.Component is SkeletonAnimation sa)
+                {
+                    if (sa.UpdateMode != UpdateMode.FullUpdate)
+                        sa.UpdateMode = UpdateMode.FullUpdate;
+                }
+
+                if (t.State.TimeScale <= 0f)
+                    t.State.TimeScale = 1f;
+
+                FixForeignAnimations(t.State, t.Skeleton);
+
+                var entry = t.State.GetCurrent(0);
+                if (entry == null ||
+                    (!entry.Loop && entry.IsComplete && entry.Next == null))
+                {
+                    if (entry == null)
+                    {
+                        RestoreAnimation(t.State, t.Skeleton, null, 0f, true);
+                        entry = t.State.GetCurrent(0);
+                        if (entry != null)
+                        {
+                            t.LastTrackTime = entry.TrackTime;
+                            t.FrozenSince = now;
+                        }
+                    }
+                    continue;
+                }
+
+                if (entry.TimeScale <= 0f)
+                    entry.TimeScale = 1f;
+                entry.Alpha = 1f;
+
+                if (Math.Abs(entry.TrackTime - t.LastTrackTime) > 0.0001f)
+                {
+                    t.LastTrackTime = entry.TrackTime;
+                    t.FrozenSince = now;
+                    continue;
+                }
+
+                if (now - t.FrozenSince < 0.1f)
+                    continue;
+
+                float dt = Time.deltaTime;
+                if (dt <= 0f)
+                    dt = Time.unscaledDeltaTime;
+                if (dt <= 0f || dt > 0.1f)
+                    dt = 0.016f;
+
+                try
+                {
+                    t.State.Update(dt);
+                    t.State.Apply(t.Skeleton);
+                    t.Skeleton.UpdateWorldTransform();
+                    t.LastTrackTime = entry.TrackTime;
+                }
+                catch
+                {
                 }
             }
-            if (name == null && skeleton.Data.Animations.Count > 0)
-                name = skeleton.Data.Animations.Items[0].Name;
-            if (name != null)
+
+            foreach (int id in toRemove)
+                _tracked.Remove(id);
+        }
+
+        private readonly HashSet<string> _loggedForeign = new HashSet<string>();
+
+        // The game caches Animation objects from the first SkeletonData it saw
+        // (the clothed one) and reuses them when the character is shown again.
+        // Those timelines point at bone/slot indices of the other skeleton, so
+        // the nude model stops moving and random parts fade out. Swap any such
+        // animation for the one with the same name from the skeleton's own data.
+        private void FixForeignAnimations(AnimationState state, Skeleton skeleton)
+        {
+            var data = skeleton.Data;
+            var tracks = state.Tracks;
+            bool fixedAny = false;
+            for (int ti = 0; ti < tracks.Count; ti++)
             {
-                var restarted = state.SetAnimation(0, name, true);
-                if (restarted != null)
-                    restarted.MixDuration = 0f;
+                var te = tracks.Items[ti];
+                if (te?.Animation == null)
+                    continue;
+                string name = te.Animation.Name;
+                var own = data.FindAnimation(name);
+                bool mixingForeign = false;
+                for (var from = te.MixingFrom; from != null; from = from.MixingFrom)
+                {
+                    var fromOwn = from.Animation != null
+                        ? data.FindAnimation(from.Animation.Name) : null;
+                    if (from.Animation != null &&
+                        (fromOwn == null || fromOwn.Pointer != from.Animation.Pointer))
+                        mixingForeign = true;
+                }
+                if (own != null && own.Pointer == te.Animation.Pointer &&
+                    !mixingForeign)
+                    continue;
+                fixedAny = true;
+
+                if (_loggedForeign.Add($"{data.Name}:{ti}:{name}"))
+                    MelonLogger.Msg(
+                        $"[Fix] foreign animation '{name}' on track {ti}, " +
+                        (own != null ? "replacing with own" : "clearing"));
+
+                if (own == null)
+                {
+                    if (ti == 0)
+                        RestoreAnimation(state, skeleton, null, 0f, true);
+                    else
+                        state.ClearTrack(ti);
+                    continue;
+                }
+
+                float trackTime = te.TrackTime;
+                bool loop = te.Loop;
+                float timeScale = te.TimeScale;
+                var replaced = state.SetAnimation(ti, own, loop);
+                if (replaced != null)
+                {
+                    replaced.MixDuration = 0f;
+                    replaced.TrackTime = trackTime;
+                    replaced.TimeScale = timeScale > 0f ? timeScale : 1f;
+                }
+            }
+
+            if (fixedAny)
+            {
+                // Foreign colour/attachment timelines may have left slots
+                // half transparent or hidden; go back to the setup pose.
+                skeleton.SetSlotsToSetupPose();
+                Skin erectOn = FindErectSkin(skeleton, true);
+                Skin erectOff = FindErectSkin(skeleton, false);
+                Skin wanted = _erect.Value ? erectOn : erectOff;
+                Skin opposite = _erect.Value ? erectOff : erectOn;
+                if (wanted != null && opposite != null)
+                    ClearDuplicateOppositeSlots(skeleton, wanted, opposite);
+                ApplyPose(state, skeleton);
             }
         }
 
@@ -463,6 +645,7 @@ namespace WoofiaNudeOverride
             {
                 $"{characterId}_1_SkeletonData",
                 $"{characterId}_1_R18_SkeletonData",
+                $"Assets/01.Art/Spine_Character/Asset/{characterId}_1_SkeletonData.asset",
                 $"{characterId}_1",
                 $"spine_character_{characterId}_1-r18",
                 $"spine_character_{characterId}_1"
@@ -481,19 +664,20 @@ namespace WoofiaNudeOverride
             return result;
         }
 
-        private void EnforceSkin(Skeleton skeleton, string preferredFace)
+        private bool EnforceSkin(Skeleton skeleton, string preferredFace)
         {
             if (skeleton?.Data == null)
-                return;
+                return false;
 
             Skin erectOn = FindErectSkin(skeleton, true);
             Skin erectOff = FindErectSkin(skeleton, false);
             if (erectOn == null && erectOff == null)
-                return;
+                return false;
 
             Skin wanted = _erect.Value ? erectOn : erectOff;
             if (wanted == null)
-                return;
+                return false;
+            Skin opposite = _erect.Value ? erectOff : erectOn;
 
             string tag = _erect.Value ? "ErectOn" : "ErectOff";
             string current = skeleton.Skin?.Name;
@@ -501,22 +685,17 @@ namespace WoofiaNudeOverride
             string expected =
                 $"WoofiaNudeOverride_{faceName ?? "NoFace"}_{tag}";
             if (current == expected)
-                return;
+                return false;
 
             var combined = new Skin(expected);
             if (skeleton.Data.DefaultSkin != null)
                 combined.AddSkin(skeleton.Data.DefaultSkin);
-            foreach (var skin in skeleton.Data.Skins)
-            {
-                if (skin.Name != null &&
-                    skin.Name.StartsWith("Face_",
-                        StringComparison.OrdinalIgnoreCase))
-                    combined.AddSkin(skin);
-            }
             if (skeleton.Skin != null && current != null &&
                 !current.StartsWith("Face_",
                     StringComparison.OrdinalIgnoreCase) &&
-                !current.StartsWith("WoofiaNudeOverride_"))
+                !current.StartsWith("WoofiaNudeOverride_") &&
+                current.IndexOf("erect",
+                    StringComparison.OrdinalIgnoreCase) < 0)
                 combined.AddSkin(skeleton.Skin);
             if (faceName != null)
             {
@@ -526,62 +705,38 @@ namespace WoofiaNudeOverride
             }
             combined.AddSkin(wanted);
             skeleton.SetSkin(combined);
-            Skin opposite = _erect.Value ? erectOff : erectOn;
+            skeleton.SetSlotsToSetupPose();
             if (opposite != null)
-                ClearSkinEntries(skeleton, opposite);
-            AttachSkinEntries(skeleton, wanted);
-            ForceBonesActive(skeleton);
-            if (faceName != null)
-            {
-                Skin faceSkin = skeleton.Data.FindSkin(faceName);
-                if (faceSkin != null)
-                    AttachSkinEntries(skeleton, faceSkin);
-            }
+                ClearDuplicateOppositeSlots(skeleton, wanted, opposite);
+            return true;
         }
 
-        private static void ClearSkinEntries(Skeleton skeleton, Skin skin)
+        private static void ClearDuplicateOppositeSlots(Skeleton skeleton,
+            Skin wanted, Skin opposite)
         {
-            var entries =
+            var wantedEntries =
+                new Il2CppSystem.Collections.Generic.List<Skin.SkinEntry>();
+            var oppEntries =
                 new Il2CppSystem.Collections.Generic.List<Skin.SkinEntry>();
             for (int i = 0; i < skeleton.Slots.Count; i++)
             {
-                entries.Clear();
-                skin.GetAttachments(i, entries);
-                if (entries.Count > 0)
-                    skeleton.Slots.Items[i].Attachment = null;
-            }
-        }
-
-        private static void ForceBonesActive(Skeleton skeleton)
-        {
-            foreach (var bone in skeleton.Bones)
-            {
-                try
+                string attached = skeleton.Slots.Items[i].Attachment?.Name;
+                if (attached == null)
+                    continue;
+                wantedEntries.Clear();
+                wanted.GetAttachments(i, wantedEntries);
+                if (wantedEntries.Count > 0)
+                    continue;
+                oppEntries.Clear();
+                opposite.GetAttachments(i, oppEntries);
+                for (int j = 0; j < oppEntries.Count; j++)
                 {
-                    var type = bone.GetType();
-                    var prop = type.GetProperty("Active");
-                    if (prop != null && prop.CanRead)
+                    if (oppEntries[j].Attachment?.Name == attached)
                     {
-                        if (prop.CanWrite)
-                            prop.SetValue(bone, true);
+                        skeleton.Slots.Items[i].Attachment = null;
+                        break;
                     }
                 }
-                catch
-                {
-                }
-            }
-        }
-
-        private static void AttachSkinEntries(Skeleton skeleton, Skin skin)
-        {
-            var entries =
-                new Il2CppSystem.Collections.Generic.List<Skin.SkinEntry>();
-            for (int i = 0; i < skeleton.Slots.Count; i++)
-            {
-                entries.Clear();
-                skin.GetAttachments(i, entries);
-                for (int j = 0; j < entries.Count; j++)
-                    skeleton.Slots.Items[i].Attachment = entries[j].Attachment;
             }
         }
 
