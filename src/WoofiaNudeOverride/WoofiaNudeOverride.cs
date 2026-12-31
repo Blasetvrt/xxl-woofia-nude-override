@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.26.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.27.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -159,6 +159,9 @@ namespace WoofiaNudeOverride
                 return;
             }
 
+            if (nude.GetSkeletonData(true) == null)
+                return;
+
             string face = graphic.Skeleton != null
                 ? InferFace(graphic.Skeleton, graphic.Skeleton.Skin?.Name)
                 : null;
@@ -168,10 +171,10 @@ namespace WoofiaNudeOverride
             graphic.AnimationState?.ClearTracks();
             graphic.skeletonDataAsset = nude;
             graphic.initialSkinName = face ?? "";
-            graphic.startingAnimation = !string.IsNullOrEmpty(animName)
-                ? animName
-                : null;
-            if (!string.IsNullOrEmpty(animName))
+            bool hasAnim = !string.IsNullOrEmpty(animName) &&
+                nude.GetSkeletonData(true)?.FindAnimation(animName) != null;
+            graphic.startingAnimation = hasAnim ? animName : "";
+            if (hasAnim)
                 graphic.startingLoop = animLoop;
             graphic.Initialize(true);
             graphic.freeze = false;
@@ -209,6 +212,9 @@ namespace WoofiaNudeOverride
                 return;
             }
 
+            if (nude.GetSkeletonData(true) == null)
+                return;
+
             string face = animation.Skeleton != null
                 ? InferFace(animation.Skeleton, animation.Skeleton.Skin?.Name)
                 : null;
@@ -218,9 +224,9 @@ namespace WoofiaNudeOverride
             animation.AnimationState?.ClearTracks();
             animation.skeletonDataAsset = nude;
             animation.initialSkinName = face ?? "";
-            animation.AnimationName = !string.IsNullOrEmpty(animName)
-                ? animName
-                : null;
+            bool hasAnim = !string.IsNullOrEmpty(animName) &&
+                nude.GetSkeletonData(true)?.FindAnimation(animName) != null;
+            animation.AnimationName = hasAnim ? animName : "";
             animation.loop = animLoop;
             animation.Initialize(true);
             if (animation.timeScale <= 0f)
@@ -521,6 +527,8 @@ namespace WoofiaNudeOverride
         }
 
         private readonly HashSet<string> _loggedForeign = new HashSet<string>();
+        private static readonly Regex NumberedSkin = new Regex(
+            @"^(.+)_(\d+)$", RegexOptions.Compiled);
 
         // The game caches Animation objects from the first SkeletonData it saw
         // (the clothed one) and reuses them when the character is shown again.
@@ -781,12 +789,92 @@ namespace WoofiaNudeOverride
                 if (face != null)
                     combined.AddSkin(face);
             }
+            AddExtraSkins(combined, skeleton, faceName);
             combined.AddSkin(wanted);
             skeleton.SetSkin(combined);
             skeleton.SetSlotsToSetupPose();
             if (opposite != null)
                 ClearDuplicateOppositeSlots(skeleton, wanted, opposite);
             return true;
+        }
+
+        private void AddExtraSkins(Skin combined, Skeleton skeleton,
+            string faceName)
+        {
+            string faceDigits = null;
+            if (faceName != null)
+            {
+                var fm = NumberedSkin.Match(faceName);
+                if (fm.Success)
+                    faceDigits = fm.Groups[2].Value;
+            }
+
+            var grouped = new Dictionary<string, List<Skin>>(
+                StringComparer.OrdinalIgnoreCase);
+            var extras = new List<string>();
+
+            foreach (var skin in skeleton.Data.Skins)
+            {
+                string sname = skin.Name;
+                if (string.IsNullOrEmpty(sname) ||
+                    sname.Equals("default", StringComparison.OrdinalIgnoreCase) ||
+                    sname.Equals("MixSkin", StringComparison.OrdinalIgnoreCase) ||
+                    sname.StartsWith("Face_", StringComparison.OrdinalIgnoreCase) ||
+                    sname.StartsWith("WoofiaNudeOverride_", StringComparison.OrdinalIgnoreCase) ||
+                    sname.IndexOf("erect", StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+
+                var m = NumberedSkin.Match(sname);
+                if (!m.Success)
+                {
+                    combined.AddSkin(skin);
+                    extras.Add(sname);
+                    continue;
+                }
+
+                string prefix = m.Groups[1].Value;
+                if (!grouped.TryGetValue(prefix, out var list))
+                {
+                    list = new List<Skin>();
+                    grouped[prefix] = list;
+                }
+                list.Add(skin);
+            }
+
+            foreach (var pair in grouped)
+            {
+                Skin chosen = null;
+                if (faceDigits != null)
+                {
+                    foreach (var s in pair.Value)
+                    {
+                        if (s.Name.EndsWith("_" + faceDigits,
+                            StringComparison.Ordinal))
+                        {
+                            chosen = s;
+                            break;
+                        }
+                    }
+                }
+                if (chosen == null && pair.Value.Count > 0)
+                    chosen = pair.Value[0];
+                if (chosen != null)
+                {
+                    combined.AddSkin(chosen);
+                    extras.Add(chosen.Name);
+                }
+            }
+
+            if (extras.Count > 0 &&
+                _loggedForeign.Add($"extras:{extras[0]}:{skeleton.Data.Skins.Count}"))
+            {
+                var allSkins = new List<string>();
+                foreach (var s in skeleton.Data.Skins)
+                    allSkins.Add(s.Name ?? "null");
+                MelonLogger.Msg(
+                    $"[ExtraSkins] chosen=[{string.Join(", ", extras)}] " +
+                    $"all=[{string.Join(", ", allSkins)}]");
+            }
         }
 
         private static void ClearDuplicateOppositeSlots(Skeleton skeleton,

@@ -1,6 +1,6 @@
 param(
     [string]$GameDir = "",
-    [string]$Version = "0.26.0"
+    [string]$Version = "0.27.0"
 )
 
 $ErrorActionPreference = "Stop"
