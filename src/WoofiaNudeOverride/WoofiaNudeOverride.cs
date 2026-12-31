@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.23.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.24.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -51,10 +51,18 @@ namespace WoofiaNudeOverride
         private class TrackedSpine
         {
             public Behaviour Component;
-            public AnimationState State;
-            public Skeleton Skeleton;
             public float LastTrackTime;
             public float FrozenSince;
+        }
+
+        private class CapturedTrack
+        {
+            public int Index;
+            public string Name;
+            public float Time;
+            public bool Loop;
+            public float TimeScale;
+            public float Alpha;
         }
 
         private class PendingLoad
@@ -73,7 +81,7 @@ namespace WoofiaNudeOverride
             _erect = category.CreateEntry("Erect", false,
                 description: "Erect instead of flaccid. F9 toggles in game.");
             _allOutfits = category.CreateEntry("AllOutfits", false,
-                description: "Also replace outfits other than the default one.");
+                description: "Also replace 5-star splash art (_2) outfits.");
             MelonLogger.Msg(_enabled.Value
                 ? $"Enabled, {(_erect.Value ? "erect" : "flaccid")} (F9 toggles)"
                 : "Disabled in MelonPreferences");
@@ -139,7 +147,7 @@ namespace WoofiaNudeOverride
             {
                 if (EnforceSkin(graphic.Skeleton, null))
                     ApplyPose(graphic.AnimationState, graphic.Skeleton);
-                TrackSpine(graphic, graphic.AnimationState, graphic.Skeleton);
+                TrackSpine(graphic, graphic.AnimationState, assetName);
                 return;
             }
 
@@ -154,7 +162,7 @@ namespace WoofiaNudeOverride
             string face = graphic.Skeleton != null
                 ? InferFace(graphic.Skeleton, graphic.Skeleton.Skin?.Name)
                 : null;
-            CaptureAnimation(graphic.AnimationState,
+            var tracks = CaptureTracks(graphic.AnimationState,
                 out string animName, out float animTime, out bool animLoop);
 
             graphic.AnimationState?.ClearTracks();
@@ -171,12 +179,11 @@ namespace WoofiaNudeOverride
             if (graphic.timeScale <= 0f)
                 graphic.timeScale = 1f;
             EnforceSkin(graphic.Skeleton, face);
-            if (graphic.AnimationState?.GetCurrent(0) == null)
-                RestoreAnimation(graphic.AnimationState, graphic.Skeleton,
-                    animName, animTime, animLoop);
+            RestoreTracks(graphic.AnimationState, graphic.Skeleton, tracks,
+                animName, animTime, animLoop);
             ForceEntry(graphic.AnimationState, animTime, animLoop);
             ApplyPose(graphic.AnimationState, graphic.Skeleton);
-            TrackSpine(graphic, graphic.AnimationState, graphic.Skeleton);
+            TrackSpine(graphic, graphic.AnimationState, nude.name);
 
             UnhideGraphic(graphic);
         }
@@ -192,7 +199,7 @@ namespace WoofiaNudeOverride
             {
                 if (EnforceSkin(animation.Skeleton, null))
                     ApplyPose(animation.AnimationState, animation.Skeleton);
-                TrackSpine(animation, animation.AnimationState, animation.Skeleton);
+                TrackSpine(animation, animation.AnimationState, assetName);
                 return;
             }
 
@@ -205,7 +212,7 @@ namespace WoofiaNudeOverride
             string face = animation.Skeleton != null
                 ? InferFace(animation.Skeleton, animation.Skeleton.Skin?.Name)
                 : null;
-            CaptureAnimation(animation.AnimationState,
+            var tracks = CaptureTracks(animation.AnimationState,
                 out string animName, out float animTime, out bool animLoop);
 
             animation.AnimationState?.ClearTracks();
@@ -219,12 +226,11 @@ namespace WoofiaNudeOverride
                 animation.timeScale = 1f;
             animation.UpdateMode = UpdateMode.FullUpdate;
             EnforceSkin(animation.Skeleton, face);
-            if (animation.AnimationState?.GetCurrent(0) == null)
-                RestoreAnimation(animation.AnimationState, animation.Skeleton,
-                    animName, animTime, animLoop);
+            RestoreTracks(animation.AnimationState, animation.Skeleton, tracks,
+                animName, animTime, animLoop);
             ForceEntry(animation.AnimationState, animTime, animLoop);
             ApplyPose(animation.AnimationState, animation.Skeleton);
-            TrackSpine(animation, animation.AnimationState, animation.Skeleton);
+            TrackSpine(animation, animation.AnimationState, nude.name);
         }
 
         private bool TryParseClothed(string assetName, out string characterId)
@@ -236,24 +242,75 @@ namespace WoofiaNudeOverride
             int outfit = int.Parse(match.Groups[2].Value);
             string rating = match.Groups[3].Value;
             bool isNude = outfit == 1 && rating != "15";
-            if (isNude || (outfit != 0 && !_allOutfits.Value))
+            bool isSplashArt = outfit == 2;
+            if (isNude || (isSplashArt && !_allOutfits.Value))
                 return false;
             characterId = match.Groups[1].Value;
             return true;
         }
 
-        private static void CaptureAnimation(AnimationState state,
+        private static List<CapturedTrack> CaptureTracks(AnimationState state,
             out string name, out float time, out bool loop)
         {
             name = null;
             time = 0f;
             loop = true;
-            var entry = state?.GetCurrent(0);
-            if (entry?.Animation == null)
+            var list = new List<CapturedTrack>();
+            if (state?.Tracks == null)
+                return list;
+
+            for (int i = 0; i < state.Tracks.Count; i++)
+            {
+                var entry = state.Tracks.Items[i];
+                if (entry?.Animation == null)
+                    continue;
+                list.Add(new CapturedTrack
+                {
+                    Index = i,
+                    Name = entry.Animation.Name,
+                    Time = entry.TrackTime,
+                    Loop = entry.Loop,
+                    TimeScale = entry.TimeScale,
+                    Alpha = entry.Alpha
+                });
+                if (i == 0)
+                {
+                    name = entry.Animation.Name;
+                    time = entry.TrackTime;
+                    loop = entry.Loop;
+                }
+            }
+            return list;
+        }
+
+        private static void RestoreTracks(AnimationState state,
+            Skeleton skeleton, List<CapturedTrack> tracks,
+            string fallbackName, float fallbackTime, bool fallbackLoop)
+        {
+            if (state == null || skeleton?.Data == null)
                 return;
-            name = entry.Animation.Name;
-            time = entry.TrackTime;
-            loop = entry.Loop;
+
+            foreach (var tr in tracks)
+            {
+                if (tr.Index == 0)
+                    continue;
+                var anim = skeleton.Data.FindAnimation(tr.Name);
+                if (anim == null)
+                    continue;
+                var e = state.SetAnimation(tr.Index, anim, tr.Loop);
+                if (e != null)
+                {
+                    e.MixDuration = 0f;
+                    float dur = anim.Duration;
+                    e.TrackTime = dur > 0f ? tr.Time % dur : tr.Time;
+                    e.TimeScale = tr.TimeScale > 0f ? tr.TimeScale : 1f;
+                    e.Alpha = tr.Alpha;
+                }
+            }
+
+            if (state.GetCurrent(0) == null)
+                RestoreAnimation(state, skeleton,
+                    fallbackName, fallbackTime, fallbackLoop);
         }
 
         private static void RestoreAnimation(AnimationState state, Skeleton skeleton,
@@ -296,7 +353,10 @@ namespace WoofiaNudeOverride
             var entry = state?.GetCurrent(0);
             if (entry == null)
                 return;
-            entry.Loop = loop;
+            bool isIdle = entry.Animation?.Name != null &&
+                entry.Animation.Name.IndexOf("idle",
+                    StringComparison.OrdinalIgnoreCase) >= 0;
+            entry.Loop = loop || isIdle;
             entry.MixDuration = 0f;
             entry.Alpha = 1f;
             if (entry.TimeScale <= 0f)
@@ -320,12 +380,11 @@ namespace WoofiaNudeOverride
         }
 
         private void TrackSpine(Behaviour component, AnimationState state,
-            Skeleton skeleton)
+            string assetName)
         {
-            if (component == null || state == null || skeleton?.Data == null)
+            if (component == null || state == null)
                 return;
-            if (FindErectSkin(skeleton, true) == null &&
-                FindErectSkin(skeleton, false) == null)
+            if (!AssetName.IsMatch(assetName ?? ""))
                 return;
 
             int id = component.GetInstanceID();
@@ -333,15 +392,11 @@ namespace WoofiaNudeOverride
             if (_tracked.TryGetValue(id, out var existing))
             {
                 existing.Component = component;
-                existing.State = state;
-                existing.Skeleton = skeleton;
                 return;
             }
             _tracked[id] = new TrackedSpine
             {
                 Component = component,
-                State = state,
-                Skeleton = skeleton,
                 LastTrackTime = trackTime,
                 FrozenSince = Time.realtimeSinceStartup
             };
@@ -357,39 +412,52 @@ namespace WoofiaNudeOverride
             foreach (var pair in _tracked)
             {
                 var t = pair.Value;
-                if (t.Component == null || !t.Component.isActiveAndEnabled ||
-                    t.State == null || t.Skeleton?.Data == null)
+                if (t.Component == null || !t.Component.isActiveAndEnabled)
                 {
                     toRemove.Add(pair.Key);
                     continue;
                 }
 
-                if (t.Component is SkeletonGraphic sg)
+                AnimationState state = null;
+                Skeleton skeleton = null;
+                SkeletonGraphic sg = t.Component as SkeletonGraphic;
+                SkeletonAnimation sa = t.Component as SkeletonAnimation;
+                if (sg != null)
                 {
                     if (sg.freeze)
                         sg.freeze = false;
                     if (sg.UpdateMode != UpdateMode.FullUpdate)
                         sg.UpdateMode = UpdateMode.FullUpdate;
+                    state = sg.AnimationState;
+                    skeleton = sg.Skeleton;
                 }
-                else if (t.Component is SkeletonAnimation sa)
+                else if (sa != null)
                 {
                     if (sa.UpdateMode != UpdateMode.FullUpdate)
                         sa.UpdateMode = UpdateMode.FullUpdate;
+                    state = sa.AnimationState;
+                    skeleton = sa.Skeleton;
                 }
 
-                if (t.State.TimeScale <= 0f)
-                    t.State.TimeScale = 1f;
+                if (state == null || skeleton?.Data == null)
+                {
+                    toRemove.Add(pair.Key);
+                    continue;
+                }
 
-                FixForeignAnimations(t.State, t.Skeleton);
+                if (state.TimeScale <= 0f)
+                    state.TimeScale = 1f;
 
-                var entry = t.State.GetCurrent(0);
+                FixForeignAnimations(state, skeleton);
+
+                var entry = state.GetCurrent(0);
                 if (entry == null ||
                     (!entry.Loop && entry.IsComplete && entry.Next == null))
                 {
                     if (entry == null)
                     {
-                        RestoreAnimation(t.State, t.Skeleton, null, 0f, true);
-                        entry = t.State.GetCurrent(0);
+                        RestoreAnimation(state, skeleton, null, 0f, true);
+                        entry = state.GetCurrent(0);
                         if (entry != null)
                         {
                             t.LastTrackTime = entry.TrackTime;
@@ -421,9 +489,11 @@ namespace WoofiaNudeOverride
 
                 try
                 {
-                    t.State.Update(dt);
-                    t.State.Apply(t.Skeleton);
-                    t.Skeleton.UpdateWorldTransform();
+                    state.Update(dt);
+                    state.Apply(skeleton);
+                    skeleton.UpdateWorldTransform();
+                    if (sg != null)
+                        sg.UpdateMesh();
                     t.LastTrackTime = entry.TrackTime;
                 }
                 catch
