@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.27.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.28.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -811,15 +811,22 @@ namespace WoofiaNudeOverride
 
             var grouped = new Dictionary<string, List<Skin>>(
                 StringComparer.OrdinalIgnoreCase);
-            var extras = new List<string>();
 
             foreach (var skin in skeleton.Data.Skins)
             {
                 string sname = skin.Name;
+                bool isMainFace = false;
+                if (sname.StartsWith("Face_", StringComparison.OrdinalIgnoreCase))
+                {
+                    var fm2 = NumberedSkin.Match(sname);
+                    isMainFace = fm2.Success &&
+                        fm2.Groups[1].Value.Equals("Face",
+                            StringComparison.OrdinalIgnoreCase);
+                }
                 if (string.IsNullOrEmpty(sname) ||
                     sname.Equals("default", StringComparison.OrdinalIgnoreCase) ||
                     sname.Equals("MixSkin", StringComparison.OrdinalIgnoreCase) ||
-                    sname.StartsWith("Face_", StringComparison.OrdinalIgnoreCase) ||
+                    isMainFace ||
                     sname.StartsWith("WoofiaNudeOverride_", StringComparison.OrdinalIgnoreCase) ||
                     sname.IndexOf("erect", StringComparison.OrdinalIgnoreCase) >= 0)
                     continue;
@@ -828,9 +835,12 @@ namespace WoofiaNudeOverride
                 if (!m.Success)
                 {
                     combined.AddSkin(skin);
-                    extras.Add(sname);
                     continue;
                 }
+
+                if (!sname.StartsWith("Face_",
+                    StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 string prefix = m.Groups[1].Value;
                 if (!grouped.TryGetValue(prefix, out var list))
@@ -859,21 +869,7 @@ namespace WoofiaNudeOverride
                 if (chosen == null && pair.Value.Count > 0)
                     chosen = pair.Value[0];
                 if (chosen != null)
-                {
                     combined.AddSkin(chosen);
-                    extras.Add(chosen.Name);
-                }
-            }
-
-            if (extras.Count > 0 &&
-                _loggedForeign.Add($"extras:{extras[0]}:{skeleton.Data.Skins.Count}"))
-            {
-                var allSkins = new List<string>();
-                foreach (var s in skeleton.Data.Skins)
-                    allSkins.Add(s.Name ?? "null");
-                MelonLogger.Msg(
-                    $"[ExtraSkins] chosen=[{string.Join(", ", extras)}] " +
-                    $"all=[{string.Join(", ", allSkins)}]");
             }
         }
 
