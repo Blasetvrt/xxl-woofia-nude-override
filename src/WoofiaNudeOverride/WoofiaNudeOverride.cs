@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.25.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.26.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -472,15 +472,12 @@ namespace WoofiaNudeOverride
                 if (entry == null ||
                     (!entry.Loop && entry.IsComplete && entry.Next == null))
                 {
-                    if (entry == null)
+                    RestoreAnimation(state, skeleton, null, 0f, true);
+                    entry = state.GetCurrent(0);
+                    if (entry != null)
                     {
-                        RestoreAnimation(state, skeleton, null, 0f, true);
-                        entry = state.GetCurrent(0);
-                        if (entry != null)
-                        {
-                            t.LastTrackTime = entry.TrackTime;
-                            t.FrozenSince = now;
-                        }
+                        t.LastTrackTime = entry.TrackTime;
+                        t.FrozenSince = now;
                     }
                     continue;
                 }
