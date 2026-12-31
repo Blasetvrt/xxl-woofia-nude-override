@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 
-[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.24.0", "Blazetvrt")]
+[assembly: MelonInfo(typeof(WoofiaNudeOverride.Core), "WoofiaNudeOverride", "0.25.0", "Blazetvrt")]
 [assembly: MelonGame(null, null)]
 
 namespace WoofiaNudeOverride
@@ -168,11 +168,11 @@ namespace WoofiaNudeOverride
             graphic.AnimationState?.ClearTracks();
             graphic.skeletonDataAsset = nude;
             graphic.initialSkinName = face ?? "";
+            graphic.startingAnimation = !string.IsNullOrEmpty(animName)
+                ? animName
+                : null;
             if (!string.IsNullOrEmpty(animName))
-            {
-                graphic.startingAnimation = animName;
                 graphic.startingLoop = animLoop;
-            }
             graphic.Initialize(true);
             graphic.freeze = false;
             graphic.UpdateMode = UpdateMode.FullUpdate;
@@ -218,8 +218,9 @@ namespace WoofiaNudeOverride
             animation.AnimationState?.ClearTracks();
             animation.skeletonDataAsset = nude;
             animation.initialSkinName = face ?? "";
-            if (!string.IsNullOrEmpty(animName))
-                animation.AnimationName = animName;
+            animation.AnimationName = !string.IsNullOrEmpty(animName)
+                ? animName
+                : null;
             animation.loop = animLoop;
             animation.Initialize(true);
             if (animation.timeScale <= 0f)
@@ -334,7 +335,20 @@ namespace WoofiaNudeOverride
                     }
                 }
                 if (name == null && skeleton.Data.Animations.Count > 0)
-                    name = skeleton.Data.Animations.Items[0].Name;
+                {
+                    foreach (var anim in skeleton.Data.Animations)
+                    {
+                        string an = anim.Name ?? "";
+                        if (an.IndexOf("hit", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            an.IndexOf("fx", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            name = an;
+                            break;
+                        }
+                    }
+                    if (name == null)
+                        name = skeleton.Data.Animations.Items[0].Name;
+                }
             }
             if (name == null)
                 return;
@@ -428,6 +442,8 @@ namespace WoofiaNudeOverride
                         sg.freeze = false;
                     if (sg.UpdateMode != UpdateMode.FullUpdate)
                         sg.UpdateMode = UpdateMode.FullUpdate;
+                    if (sg.timeScale <= 0f)
+                        sg.timeScale = 1f;
                     state = sg.AnimationState;
                     skeleton = sg.Skeleton;
                 }
@@ -435,6 +451,8 @@ namespace WoofiaNudeOverride
                 {
                     if (sa.UpdateMode != UpdateMode.FullUpdate)
                         sa.UpdateMode = UpdateMode.FullUpdate;
+                    if (sa.timeScale <= 0f)
+                        sa.timeScale = 1f;
                     state = sa.AnimationState;
                     skeleton = sa.Skeleton;
                 }
@@ -760,13 +778,6 @@ namespace WoofiaNudeOverride
             var combined = new Skin(expected);
             if (skeleton.Data.DefaultSkin != null)
                 combined.AddSkin(skeleton.Data.DefaultSkin);
-            if (skeleton.Skin != null && current != null &&
-                !current.StartsWith("Face_",
-                    StringComparison.OrdinalIgnoreCase) &&
-                !current.StartsWith("WoofiaNudeOverride_") &&
-                current.IndexOf("erect",
-                    StringComparison.OrdinalIgnoreCase) < 0)
-                combined.AddSkin(skeleton.Skin);
             if (faceName != null)
             {
                 Skin face = skeleton.Data.FindSkin(faceName);
