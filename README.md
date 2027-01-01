@@ -88,10 +88,6 @@ the game data are left clothed.
 
 ## Known issues
 
-- After a model reappears, its animation can stay frozen for about one Idle
-  cycle before it starts moving again.
-- On some models an attachment can end up transparent, or the erect and
-  flaccid attachments can overlap.
 - Brand-new characters may not have a naked asset in the game data yet; those
   stay clothed.
 - Static images (icons, HCG) are not Spine models and are not changed.
